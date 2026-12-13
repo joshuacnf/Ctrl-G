@@ -3,6 +3,8 @@
 python ctrlg-alfworld/scripts/summarize_results.py --results results/alfworld/grid_4b --out results/alfworld/grid_4b/grid_summary.json
 
 Flat three-condition and legacy two-condition result directories are supported.
+Grid reports require k8 and prompt_only; k4 is omitted with a notice when its
+summary is missing. Mask-only is included when its directory is present.
 Sibling eval_<condition>.jsonl files supply episode-level and paired statistics.
 Without those files, only recorded aggregate metrics are reported; unavailable
 episode statistics and paired comparisons are null. Gamefile lists are used for
@@ -466,8 +468,8 @@ def validate_grid(
     allow_skills_mismatch: bool = False,
     allow_hmm_prompt_mismatch: bool = False,
 ) -> None:
-    # Historical grids have no mask-only arm. Validate it when supplied.
-    missing = [arm for arm in GRID_ARMS if arm != "mask_only" and arm not in summaries]
+    # k4 and the historical mask-only control are optional; validate when supplied.
+    missing = [arm for arm in ("k8", "prompt_only") if arm not in summaries]
     if missing:
         raise ValueError(f"missing grid arms: {', '.join(missing)}")
     for arm, (condition, context_steps) in GRID_ARMS.items():
@@ -489,7 +491,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--results", required=True,
-        help="Grid root containing k8/, k4/, prompt_only/, and mask_only/ (or a flat condition directory)",
+        help="Grid root containing k8/ and prompt_only/, with optional k4/ and mask_only/ (or a flat condition directory)",
     )
     parser.add_argument("--out", default=None)
     parser.add_argument(
@@ -518,6 +520,8 @@ def main():
         {condition: root / f"summary_{condition}.json" for condition in condition_choices()
          if condition != "state_mask" or (root / f"summary_{condition}.json").exists()}
     )
+    if is_grid and not paths["k4"].exists():
+        print(f"Skipping k4: missing condition summary: {paths.pop('k4')}", file=sys.stderr)
     summaries = {}
     for arm, path in paths.items():
         if not path.exists():
@@ -537,9 +541,14 @@ def main():
             allow_hmm_prompt_mismatch=args.allow_hmm_prompt_mismatch,
         )
     baseline = "prompt_only" if is_grid else "state_prompt"
-    treatments = ("k8", "k4") if is_grid else ("state_ctrlg",)
+    treatments = tuple(arm for arm in ("k8", "k4") if arm in summaries) if is_grid else ("state_ctrlg",)
     mask_arm = "mask_only" if is_grid else "state_mask"
     has_mask = mask_arm in summaries
+    if is_grid:
+        arm_count = {2: "two", 3: "three", 4: "four"}[len(summaries)]
+        design = f"matched {arm_count}-arm grid comparison"
+    else:
+        design = "matched three-condition comparison" if has_mask else "matched two-condition comparison"
 
     episodes = {
         arm: load_episodes(path.with_name(f"eval_{summaries[arm]['condition']}.jsonl"), summaries[arm])
@@ -550,8 +559,7 @@ def main():
     }
     output = {
         "report_schema_version": 3 if has_mask else 2,
-        "design": ("matched four-arm grid comparison" if is_grid else "matched three-condition comparison")
-        if has_mask else ("matched three-arm grid comparison" if is_grid else "matched two-condition comparison"),
+        "design": design,
         "estimand": ("hard masking minus prompt-only; each Ctrl-G arm minus hard masking" if has_mask else
                      "each Ctrl-G arm minus prompt_only" if is_grid else "state_ctrlg minus state_prompt"),
         "model": summaries[baseline]["model"],

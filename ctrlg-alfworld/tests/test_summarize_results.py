@@ -4,7 +4,7 @@ import json
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
@@ -394,8 +394,70 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(output["per_rule"]["k4"]["violations"], {"rule": 1})
         self.assertEqual(output["per_rule"]["prompt_only"]["violations"], {})
 
-    def test_grid_cli_requires_all_arm_files(self):
-        for arm in ("k8", "k4", "prompt_only"):
+    def test_grid_cli_without_k4_reports_only_available_arms(self):
+        for has_mask in (False, True):
+            for unfinished_k4 in (False, True):
+                with self.subTest(has_mask=has_mask, unfinished_k4=unfinished_k4), tempfile.TemporaryDirectory() as directory:
+                    episodes = {
+                        "prompt_only": [episode_record("a", True, 4), episode_record("b", False, 50)],
+                        "k8": [episode_record("a", True, 2), episode_record("b", True, 5)],
+                    }
+                    if has_mask:
+                        episodes["mask_only"] = [episode_record("a", True, 3), episode_record("b", True, 7)]
+                    values = evaluation_summaries(episodes)
+                    del values["k4"]
+                    values["k8"]["hmm_provenance"].update(
+                        skills_sha256="training-skills", prompt_format="training-prompt")
+                    root = Path(directory)
+                    self.write_summaries(root, values, episodes=episodes)
+                    if unfinished_k4:
+                        (root / "k4").mkdir()
+                        (root / "k4" / "eval_state_ctrlg.jsonl").write_text("unfinished trace")
+                    stderr = io.StringIO()
+                    with redirect_stderr(stderr):
+                        output = self.run_main(root, "--allow-skills-mismatch",
+                                               "--allow-hmm-prompt-mismatch", "--allow-source-mismatch")
+                    self.assertIn("Skipping k4", stderr.getvalue())
+                    self.assertEqual(set(output["conditions"]), set(episodes))
+                    self.assertEqual(output["design"], f"matched {'three' if has_mask else 'two'}-arm grid comparison")
+                    self.assertEqual(output["report_schema_version"], 3 if has_mask else 2)
+                    for field in ("hmm_artifacts", "ctrlg_effect"):
+                        self.assertEqual(set(output[field]), {"k8"})
+                    self.assertEqual(output["hmm_artifacts"]["k8"]["hmm_context_steps"], 8)
+                    self.assertEqual(output["ctrlg_effect"]["k8"]["success_rate"], 0.5)
+                    self.assertEqual(output["paired_comparisons"]["k8"]["ctrlg_only_successes"], 1)
+                    self.assertEqual(set(output["source_tree_validation"]["sha256_by_arm"]), set(episodes))
+                    self.assertEqual(output["skills_validation"]["matched_by_arm"], {"k8": False})
+                    self.assertEqual(output["hmm_prompt_validation"]["matched_by_arm"], {"k8": False})
+                    if has_mask:
+                        self.assertEqual(set(output["hmm_effect"]), {"k8"})
+                        self.assertEqual(set(output["paired_hmm_comparisons"]), {"k8"})
+                        self.assertEqual(output["paired_hmm_comparisons"]["k8"]["both_successes"], 2)
+                        self.assertEqual(output["masking_effect"]["success_rate"], 0.5)
+                    else:
+                        self.assertNotIn("hmm_effect", output)
+
+    def test_grid_without_k4_still_validates_remaining_arms(self):
+        values = grid_summaries()
+        del values["k4"]
+        values["mask_only"] = mask_summary()
+        for arm in ("k8", "mask_only"):
+            with self.subTest(arm=arm):
+                broken = deepcopy(values)
+                broken[arm]["episode_gamefiles"] = ["b", "a"]
+                with self.assertRaisesRegex(ValueError, "ordered episode gamefiles differ"):
+                    module.validate_grid(broken)
+
+    def test_grid_cli_rejects_malformed_present_k4_summary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write_summaries(root, grid_summaries())
+            (root / "k4" / "summary_state_ctrlg.json").write_text("unfinished JSON")
+            with self.assertRaises(json.JSONDecodeError):
+                self.run_main(root)
+
+    def test_grid_cli_requires_k8_and_prompt_only_files(self):
+        for arm in ("k8", "prompt_only"):
             with self.subTest(arm=arm), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 values = grid_summaries()
