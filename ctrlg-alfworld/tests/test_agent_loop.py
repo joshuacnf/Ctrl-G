@@ -89,6 +89,16 @@ class AgentLoopTests(unittest.TestCase):
         self.assertEqual(room, "You are in a kitchen.\n\nYou see a countertop 1.")
         self.assertEqual(task, "put a mug on shelf 1.")
 
+    def test_expected_gamefile_checked_before_decoding(self):
+        backend = FakeBackend()
+        with self.assertRaisesRegex(ValueError, "Episode order mismatch"):
+            run_episode(OneStepEnvironment(), backend, self.skills, "state_ctrlg",
+                        expected_gamefile="pick_and_place_simple/other/game.tw-pddl")
+        self.assertFalse(backend.calls)
+        run_episode(OneStepEnvironment(), backend, self.skills, "state_ctrlg",
+                    expected_gamefile="pick_and_place_simple/trial/game.tw-pddl")
+        self.assertEqual(len(backend.calls), 1)
+
     def test_thinking_off_reaches_prompt_rendering_in_every_condition(self):
         prompts = []
         for condition in condition_choices():

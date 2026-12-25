@@ -128,6 +128,11 @@ class GenConfig:
     hmm_context_steps: int = 1
     max_hmm_context_tokens: int = 1024
     enable_thinking: bool = True
+    action_hmm_alpha: float = 1.0
+
+    def __post_init__(self):
+        if not 0 < self.action_hmm_alpha <= 1:
+            raise ValueError("action_hmm_alpha must be in (0, 1]; use hard masking to disable guidance")
 
 
 class StructuredOutputMismatchError(RuntimeError):
@@ -718,6 +723,7 @@ class HFBackend(BaseBackend):
             prompt_ids,
             prefix_ids=prefix_ids,
             suffix_ids=suffix_ids,
+            alpha=self.cfg.action_hmm_alpha,
             # Keep condition-specific reweighting at unit temperature. During
             # sampling, generate() applies cfg.temperature once afterwards,
             # matching the finite-action no-HMM path. Beam search is unscaled.
@@ -1147,6 +1153,9 @@ class VLLMBackend(HFBackend):
     def _generate_hmm_span(self, prompt_text, dfa_graph, prefix_ids):
         spec = self._guidance(dfa_graph, "action", self.cfg.min_action_tokens,
             self.cfg.max_action_tokens, hmm_prefix=prefix_ids, terminal_eos=True)
+        if self.cfg.action_hmm_alpha != 1.0:
+            # Older workers reject v3 instead of silently running at full strength.
+            spec.update(version=3, action_hmm_alpha=self.cfg.action_hmm_alpha)
         # Unlike mask/prompt, Ctrl-G samples its terminal EOS after the closer.
         result = self._generate_until(prompt_text, [], self.cfg.max_action_tokens + 1,
             self.cfg.temperature if self.cfg.do_sample else None, guidance=spec,

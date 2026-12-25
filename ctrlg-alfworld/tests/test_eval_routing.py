@@ -198,6 +198,7 @@ class EvalRoutingTests(unittest.TestCase):
                     "--config", str(config), "--out", directory,
                     "--backend", "hf", "--num_episodes", "0", "--device", "cpu", "--allow-skills-mismatch",
                     "--allow-hmm-prompt-mismatch",
+                    *(["--action_hmm_alpha", "0.5"] if condition == "state_ctrlg" else []),
                     *([] if enabled else ["--thinking", "off"]),
                 ]), patch.object(run_eval, "HFBackend"), patch.object(run_eval, "runtime_versions", return_value={}):
                     for old_result in root.glob("summary_*.json"):
@@ -213,6 +214,12 @@ class EvalRoutingTests(unittest.TestCase):
                     self.assertEqual(summary["skills_sha256"], self.skills.content_sha256)
                     self.assertEqual(summary["hmm_provenance"], metadata if condition == "state_ctrlg" else None)
                     backend_kwargs = run_eval.HFBackend.call_args.kwargs
+                    if condition == "state_ctrlg":
+                        self.assertEqual(backend_kwargs["gen_config"].action_hmm_alpha, 0.5)
+                        self.assertEqual(summary["action_hmm_alpha"], 0.5)
+                        self.assertEqual(summary["state_hmm_alpha"], 1.0)
+                    else:
+                        self.assertIsNone(summary["action_hmm_alpha"])
                     self.assertIs(backend_kwargs["gen_config"].enable_thinking, enabled)
                     self.assertEqual(backend_kwargs["hmm_path"], directory if condition == "state_ctrlg" else None)
                     if condition == "state_mask":

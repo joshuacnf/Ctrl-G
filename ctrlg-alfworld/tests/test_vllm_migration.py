@@ -129,6 +129,46 @@ def test_worker_reference_reweighting_and_request_cache_isolation(hmm):
     torch.testing.assert_close(result[0], expected[0])
 
 
+def test_half_action_alpha_scales_each_correction_without_mutating_shared_lookahead():
+    torch.manual_seed(21)
+    graph = build_trie_dfa([[1, 2, 3], [1, 4, 5], [2, 1, 3]], 6)
+    worker = CtrlGLogitsProcessor(None, 'cpu', False)
+    worker.hmm = ctrlg.HMM(3, 6, 0)
+    full = params(graph, prefix=[4], terminal=True)
+    half_spec = dict(json.loads(full.extra_args[WIRE_KEY]), version=3, action_hmm_alpha=0.5)
+    half = SimpleNamespace(extra_args={WIRE_KEY: json.dumps(half_spec)}, max_tokens=4)
+    a, b = [], []
+    update(worker, added=[(0, half, [], a), (1, full, [], b)])
+    assert worker.requests[0].hmm.C_cache is worker.requests[1].hmm.C_cache
+    assert [worker.requests[i].hmm.alpha for i in (0, 1)] == [0.5, 1.0]
+    assert next(iter(worker.templates.values())).alpha == 1.0
+    raw = torch.tensor([0.3, 0.1, 0.4, 0.5, -0.2, 0.0])
+    for prefix, valid in [([], [1, 2]), ([1], [2, 4]), ([1, 2], [3]), ([1, 2, 3], [0])]:
+        a[:], b[:] = prefix, prefix
+        scores = worker.apply(raw.repeat(2, 1))
+        for row in scores:
+            assert (row > -1e20).nonzero().flatten().tolist() == valid
+        if len(valid) == 2:
+            i, j = valid
+            correction = scores[:, i] - scores[:, j] - (raw[i] - raw[j])
+            assert abs(correction[1]) > 1e-5
+            torch.testing.assert_close(correction[0], 0.5 * correction[1])
+
+
+@pytest.mark.parametrize('override', [
+    dict(phase='state'), dict(terminal_eos=False), dict(version=2), dict(hmm_prefix=None),
+    dict(action_hmm_alpha=0), dict(action_hmm_alpha=-0.1), dict(action_hmm_alpha=1.1),
+    dict(action_hmm_alpha=float('nan')), dict(action_hmm_alpha=True), dict(action_hmm_alpha=None),
+])
+def test_worker_rejects_invalid_action_alpha(override):
+    spec = dict(version=3, phase='action', action_hmm_alpha=0.5, terminal_eos=True,
+                maximum=3, minimum=1, hmm_prefix=[2])
+    spec.update(override)
+    p = SimpleNamespace(extra_args={WIRE_KEY: json.dumps(spec)}, max_tokens=3 + int(spec['terminal_eos']))
+    with pytest.raises(ValueError):
+        CtrlGLogitsProcessor.validate_params(p)
+
+
 def test_state_hmm_uses_generic_action_future_and_hard_budget():
     from ctrlg.utils import dfa_completion_log_probs, matmul_a_logb
     torch.manual_seed(4)
@@ -163,14 +203,15 @@ def test_graph_wire_preserves_languages_and_budget_reachability():
     assert torch.isfinite(p(torch.empty(1,0,dtype=torch.long),torch.zeros(1,6))).nonzero().tolist() == [[0,1]]
 
 
-@pytest.mark.parametrize('condition', ['state_prompt','state_mask','state_ctrlg'])
+@pytest.mark.parametrize('condition,alpha', [
+    ('state_prompt', 1.0), ('state_mask', 1.0), ('state_ctrlg', 1.0), ('state_ctrlg', 0.5)])
 @pytest.mark.parametrize('thinking', [True,False])
-def test_all_vllm_routes_activate_the_correct_worker_guidance(condition,thinking):
+def test_all_vllm_routes_activate_the_correct_worker_guidance(condition,thinking,alpha):
     skills = SkillSet.from_file(Path(__file__).resolve().parents[1]/'templates/SKILLS.md')
     backend = object.__new__(VLLMBackend)
     backend.tokenizer = CharacterTokenizer()
     backend.vocab_size, backend.device = 128,'cpu'
-    backend.cfg = GenConfig(enable_thinking=thinking)
+    backend.cfg = GenConfig(enable_thinking=thinking, action_hmm_alpha=alpha)
     backend.hmm_model = object() if condition == 'state_ctrlg' else None
     calls = []
     def generate(prompt, stops, budget, temperature=None, **kwargs):
@@ -198,6 +239,9 @@ def test_all_vllm_routes_activate_the_correct_worker_guidance(condition,thinking
         assert all(c[2] is None for c in calls)
     else:
         assert phases[0][2]['phase']=='state' and phases[1][2]['phase']=='action'
+        assert phases[0][2]['version'] == 2 and 'action_hmm_alpha' not in phases[0][2]
+        assert phases[1][2]['version'] == (3 if alpha != 1.0 else 2)
+        assert phases[1][2].get('action_hmm_alpha', 1.0) == alpha
         assert ('hmm_prefix' in phases[0][2]) == (condition=='state_ctrlg')
         assert ('hmm_prefix' in phases[1][2]) == (condition=='state_ctrlg')
         if condition=='state_ctrlg':

@@ -337,6 +337,27 @@ window. New-format unmasked collections can be rebuilt when their original
 Old prompt-format, mixed-format or masked samples/checkpoints are rejected;
 editing metadata cannot convert their token sequences.
 
+## Experiment E
+
+From the repository root, submit the 30-game comparison with Experiment D.
+
+```bash
+mkdir -p logs
+sbatch ctrlg-alfworld/slurm/eval_experiment_e.sh
+```
+
+The job uses Qwen3.5-9B with thinking enabled, k=8, checkpoint 824, seed 42
+and a 50-step limit. Set `HMM_K8` if the checkpoint moved. The launcher checks
+the checkpoint, skills and configuration against D. Evaluation checks each
+game against `configs/experiment_d_games.txt` before its first decision.
+
+`--action_hmm_alpha 0.5` scales the HMM log correction at every action token.
+State guidance retains its original weight of 1.0. Omitting the flag keeps
+both weights at 1.0. Use the updated worker and client together.
+The launcher checks both HMM application rates and writes
+`summary_state_ctrlg.json` and `eval_state_ctrlg.jsonl` under
+`results/alfworld/experiment_e_9b_k8_JOBID/k8/`.
+
 ## Evaluation
 
 Start the worker server with `scripts/serve_vllm.py` as documented in

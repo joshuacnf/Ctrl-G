@@ -80,9 +80,15 @@ class CtrlGLogitsProcessor(LogitsProcessor):
         if wire is None:
             return
         spec = json.loads(wire)
-        if spec.get("version") != 2 or spec.get("phase") not in ("state", "action"):
+        if spec.get("version") not in (2, 3) or spec.get("phase") not in ("state", "action"):
             raise ValueError("unsupported Ctrl-G guidance request")
         terminal = spec.get("terminal_eos", False)
+        if spec["version"] == 3 or "action_hmm_alpha" in spec:
+            alpha = spec.get("action_hmm_alpha")
+            if (spec["version"] != 3 or spec["phase"] != "action" or not terminal
+                    or spec.get("eos_minimum_only") or type(alpha) not in (int, float)
+                    or not 0 < alpha <= 1):
+                raise ValueError("v3 requires guided action decoding with action_hmm_alpha in (0, 1]")
         if sampling_params.max_tokens != spec["maximum"] + int(terminal):
             raise ValueError("guidance and sampling token budgets disagree")
         if spec["minimum"] < 0 or spec["minimum"] > spec["maximum"]:
@@ -205,6 +211,10 @@ class CtrlGLogitsProcessor(LogitsProcessor):
             suffix = [self.hmm.eos_token_id] if terminal_eos else []
             key = (graph_key, minimum, maximum, tuple(suffix), terminal_key)
             hmm = self._template(key, graph, minimum, maximum, suffix, terminal).for_request(spec["hmm_prefix"])
+            # Only the request copy owns the weight. The cached lookahead tables
+            # and the state processor's generic action future are independent of it.
+            if spec["phase"] == "action":
+                hmm.alpha = spec.get("action_hmm_alpha", 1.0)
         return RequestState(output, hard, hmm, minimum, terminal_eos, graph,
                             spec.get("eos_token_ids", [spec["eos_token_id"]]))
 

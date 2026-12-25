@@ -1,4 +1,5 @@
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 from .prompts import (
     Step,
@@ -118,6 +119,7 @@ def run_episode(
     max_steps: int = 50,
     greedy_head: bool = True,
     verbose: bool = False,
+    expected_gamefile: str | None = None,
 ) -> EpisodeRecord:
     condition = (
         condition
@@ -128,6 +130,8 @@ def run_episode(
     initial_obs, task_description = parse_initial_observation(ob[0])
 
     gamefile = info["extra.gamefile"][0]
+    if expected_gamefile is not None and Path(gamefile).parts[-3:] != Path(expected_gamefile).parts:
+        raise ValueError(f"Episode order mismatch: expected {expected_gamefile}, got {gamefile}")
     task_key = task_key_from_gamefile(gamefile)
 
     steps: list[Step] = []
