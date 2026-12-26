@@ -352,11 +352,33 @@ the checkpoint, skills and configuration against D. Evaluation checks each
 game against `configs/experiment_d_games.txt` before its first decision.
 
 `--action_hmm_alpha 0.5` scales the HMM log correction at every action token.
-State guidance retains its original weight of 1.0. Omitting the flag keeps
-both weights at 1.0. Use the updated worker and client together.
+State guidance retains its original weight of 1.0. Both weights default to
+1.0. Use the updated worker and client together.
 The launcher checks both HMM application rates and writes
 `summary_state_ctrlg.json` and `eval_state_ctrlg.jsonl` under
 `results/alfworld/experiment_e_9b_k8_JOBID/k8/`.
+
+## Experiment F
+
+From the repository root, submit one evaluation on the same 30 games as E.
+
+```bash
+mkdir -p logs
+sbatch ctrlg-alfworld/slurm/eval_experiment_f.sh
+```
+
+F adds `--state_hmm_alpha 0.5` and keeps `--action_hmm_alpha 0.5`. Only the
+state HMM log correction changes relative to E. The model still generates
+every state field, including `previous_action`. The hard constraints, prompt,
+checkpoint, game order and decoding settings stay the same. No retraining is
+needed. Set `HMM_K8` if checkpoint 824 moved.
+
+The launcher checks the weights and both HMM application rates. It saves the
+summary, trace and `state_diagnostics.json` under
+`results/alfworld/experiment_f_9b_k8_JOBID/k8/`. After evaluation it counts
+previous-action mismatches, consecutive repeats, inadmissible actions and
+inadmissible policy-required opens. Compare counts per step with E when the
+total number of steps differs.
 
 ## Evaluation
 

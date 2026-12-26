@@ -139,8 +139,10 @@ def main():
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--rollout_temperature", type=float, default=0.7)
     parser.add_argument("--max_hmm_prefix_tokens", type=int, default=None)
+    parser.add_argument("--state_hmm_alpha", type=float, default=1.0,
+                        help="Scale the HMM log correction during state generation (default 1.0)")
     parser.add_argument("--action_hmm_alpha", type=float, default=1.0,
-                        help="Scale only the action HMM log correction. State guidance stays at 1.0")
+                        help="Scale the HMM log correction during action generation (default 1.0)")
     parser.add_argument("--hmm_context_steps", type=int, default=1)
     parser.add_argument("--max_hmm_context_tokens", type=int, default=1024)
     parser.add_argument("--sample_actions", action="store_true")
@@ -156,10 +158,13 @@ def main():
     args = parser.parse_args()
 
     condition = get_condition(args.condition)
-    if not 0 < args.action_hmm_alpha <= 1:
-        parser.error("--action_hmm_alpha must be in (0, 1]")
-    if args.action_hmm_alpha != 1.0 and (not condition.use_hmm or args.max_hmm_prefix_tokens == 0):
-        parser.error("--action_hmm_alpha requires action HMM guidance")
+    for phase in ("state", "action"):
+        alpha = getattr(args, f"{phase}_hmm_alpha")
+        if not 0 < alpha <= 1:
+            parser.error(f"--{phase}_hmm_alpha must be in (0, 1]")
+        enabled = condition.use_hmm and (phase == "state" or args.max_hmm_prefix_tokens != 0)
+        if alpha != 1.0 and not enabled:
+            parser.error(f"--{phase}_hmm_alpha requires {phase} HMM guidance")
     expected_games = None
     if args.expected_gamefiles:
         expected_games = args.expected_gamefiles.read_text(encoding="utf-8").splitlines()
@@ -211,6 +216,7 @@ def main():
         temperature=args.temperature,
         rollout_temperature=args.rollout_temperature,
         seed=args.seed,
+        state_hmm_alpha=args.state_hmm_alpha,
         action_hmm_alpha=args.action_hmm_alpha,
         max_hmm_prefix_tokens=args.max_hmm_prefix_tokens,
         hmm_context_steps=args.hmm_context_steps, max_hmm_context_tokens=args.max_hmm_context_tokens,
@@ -369,7 +375,7 @@ def main():
         "action_hmm_skip_reasons": dict(action_hmm_skips),
         "hmm_context_truncated_steps": context_truncated_steps,
         "hmm_scope": "state_and_action" if condition.use_hmm else "none",
-        "state_hmm_alpha": 1.0 if condition.use_hmm else None,
+        "state_hmm_alpha": generation_config.state_hmm_alpha if condition.use_hmm else None,
         "action_hmm_alpha": generation_config.action_hmm_alpha if condition.use_hmm else None,
         "hmm_training_metadata": hmm_training_metadata,
         "hmm_training_metadata_sha256": (

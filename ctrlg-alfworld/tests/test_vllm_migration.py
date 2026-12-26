@@ -155,15 +155,34 @@ def test_half_action_alpha_scales_each_correction_without_mutating_shared_lookah
             torch.testing.assert_close(correction[0], 0.5 * correction[1])
 
 
-@pytest.mark.parametrize('override', [
-    dict(phase='state'), dict(terminal_eos=False), dict(version=2), dict(hmm_prefix=None),
-    dict(action_hmm_alpha=0), dict(action_hmm_alpha=-0.1), dict(action_hmm_alpha=1.1),
-    dict(action_hmm_alpha=float('nan')), dict(action_hmm_alpha=True), dict(action_hmm_alpha=None),
-])
-def test_worker_rejects_invalid_action_alpha(override):
-    spec = dict(version=3, phase='action', action_hmm_alpha=0.5, terminal_eos=True,
+@pytest.mark.parametrize('phase', ['state', 'action'])
+@pytest.mark.parametrize('bad', [0, -0.1, 1.1, float('nan'), True, None])
+def test_reject_invalid_alpha(phase, bad):
+    key = f'{phase}_hmm_alpha'
+    with pytest.raises(ValueError, match=key):
+        GenConfig(**{key: bad})
+    spec = dict(version=3, phase=phase, terminal_eos=phase == 'action',
                 maximum=3, minimum=1, hmm_prefix=[2])
-    spec.update(override)
+    spec[key] = bad
+    p = SimpleNamespace(extra_args={WIRE_KEY: json.dumps(spec)}, max_tokens=3 + int(spec['terminal_eos']))
+    with pytest.raises(ValueError, match=key):
+        CtrlGLogitsProcessor.validate_params(p)
+
+
+@pytest.mark.parametrize('phase,other', [('state', 'action'), ('action', 'state')])
+@pytest.mark.parametrize('error', ['wrong_phase', 'both', 'terminal', 'v2', 'no_hmm', 'eos_only'])
+def test_worker_rejects_misrouted_alpha(phase, other, error):
+    spec = dict(version=3, phase=phase, terminal_eos=phase == 'action',
+                maximum=3, minimum=1, hmm_prefix=[2])
+    spec[f'{phase}_hmm_alpha'] = 0.5
+    spec.update({
+        'wrong_phase': dict(phase=other, terminal_eos=other == 'action'),
+        'both': {f'{other}_hmm_alpha': 0.5},
+        'terminal': dict(terminal_eos=phase != 'action'),
+        'v2': dict(version=2),
+        'no_hmm': dict(hmm_prefix=None),
+        'eos_only': dict(eos_minimum_only=True),
+    }[error])
     p = SimpleNamespace(extra_args={WIRE_KEY: json.dumps(spec)}, max_tokens=3 + int(spec['terminal_eos']))
     with pytest.raises(ValueError):
         CtrlGLogitsProcessor.validate_params(p)
@@ -172,25 +191,38 @@ def test_worker_rejects_invalid_action_alpha(override):
 def test_state_hmm_uses_generic_action_future_and_hard_budget():
     from ctrlg.utils import dfa_completion_log_probs, matmul_a_logb
     torch.manual_seed(4)
-    state = build_trie_dfa([[1,2], [2,1]], 6)
+    state = build_trie_dfa([[1,2], [1,3], [2,1]], 6)
     action = build_trie_dfa([[3], [4,3]], 6)
     worker = CtrlGLogitsProcessor(None, 'cpu', False)
     worker.hmm = ctrlg.HMM(3,6,0)
     p = params(state, maximum=2, prefix=[4], phase='state',
         generic_action_graph=graph_to_wire(action), action_minimum=1,
         action_maximum=2, action_open_ids=[5])
-    output = []
-    update(worker, added=[(0,p,[],output)])
+    half_spec = dict(json.loads(p.extra_args[WIRE_KEY]), version=3, state_hmm_alpha=0.5)
+    half = SimpleNamespace(extra_args={WIRE_KEY: json.dumps(half_spec)}, max_tokens=p.max_tokens)
+    a, b = [], []
+    update(worker, added=[(0, half, [], a), (1, p, [], b)])
+    assert worker.requests[0].hmm.C_cache is worker.requests[1].hmm.C_cache
+    assert [worker.requests[i].hmm.alpha for i in (0, 1)] == [0.5, 1.0]
+    assert next(iter(worker.templates.values())).alpha == 1.0
     terminal = dfa_completion_log_probs(worker.hmm, ctrlg.DFAModel(action,6,dense_token_mask=False),1,2,[0])
     terminal = worker.hmm.beta[:,5] + matmul_a_logb(worker.hmm.alpha_exp, terminal[:,None]).squeeze(-1)
     ref = ctrlg.ConstraintLogitsProcessor(worker.hmm,ctrlg.DFAModel(state,6,dense_token_mask=False),
         1,2,[],prefix_ids=[4],suffix_ids=[],terminal_log_probs=terminal,temperature=1.0)
     hard = HardDFALogitsProcessor(state,0,2,0)
-    for prefix in ([],[1]):
-        output[:] = prefix
-        scores = torch.zeros(1,6)
-        expected = hard(torch.tensor([prefix],dtype=torch.long),ref(torch.tensor([prefix],dtype=torch.long),scores.clone()))
-        torch.testing.assert_close(worker.apply(scores.clone()),expected)
+    raw = torch.tensor([0.3, 0.1, 0.4, 0.5, -0.2, 0.0])
+    for prefix, valid in [([], [1, 2]), ([1], [2, 3])]:
+        a[:], b[:] = prefix, prefix
+        scores = worker.apply(raw.repeat(2, 1))
+        ids = torch.tensor([prefix], dtype=torch.long)
+        expected = hard(ids, ref(ids, raw[None].clone()))
+        torch.testing.assert_close(scores[1:2], expected)
+        for row in scores:
+            assert (row > -1e20).nonzero().flatten().tolist() == valid
+        i, j = valid
+        correction = scores[:, i] - scores[:, j] - (raw[i] - raw[j])
+        assert abs(correction[1]) > 1e-5
+        torch.testing.assert_close(correction[0], 0.5 * correction[1])
     assert len(worker.terminals) == 1
 
 
@@ -203,15 +235,16 @@ def test_graph_wire_preserves_languages_and_budget_reachability():
     assert torch.isfinite(p(torch.empty(1,0,dtype=torch.long),torch.zeros(1,6))).nonzero().tolist() == [[0,1]]
 
 
-@pytest.mark.parametrize('condition,alpha', [
-    ('state_prompt', 1.0), ('state_mask', 1.0), ('state_ctrlg', 1.0), ('state_ctrlg', 0.5)])
+@pytest.mark.parametrize('condition,state_alpha,alpha', [
+    ('state_prompt', 1.0, 1.0), ('state_mask', 1.0, 1.0), ('state_ctrlg', 1.0, 1.0),
+    ('state_ctrlg', 1.0, 0.5), ('state_ctrlg', 0.5, 0.5), ('state_ctrlg', 0.5, 1.0)])
 @pytest.mark.parametrize('thinking', [True,False])
-def test_all_vllm_routes_activate_the_correct_worker_guidance(condition,thinking,alpha):
+def test_all_vllm_routes_activate_the_correct_worker_guidance(condition,thinking,state_alpha,alpha):
     skills = SkillSet.from_file(Path(__file__).resolve().parents[1]/'templates/SKILLS.md')
     backend = object.__new__(VLLMBackend)
     backend.tokenizer = CharacterTokenizer()
     backend.vocab_size, backend.device = 128,'cpu'
-    backend.cfg = GenConfig(enable_thinking=thinking, action_hmm_alpha=alpha)
+    backend.cfg = GenConfig(enable_thinking=thinking, state_hmm_alpha=state_alpha, action_hmm_alpha=alpha)
     backend.hmm_model = object() if condition == 'state_ctrlg' else None
     calls = []
     def generate(prompt, stops, budget, temperature=None, **kwargs):
@@ -239,7 +272,9 @@ def test_all_vllm_routes_activate_the_correct_worker_guidance(condition,thinking
         assert all(c[2] is None for c in calls)
     else:
         assert phases[0][2]['phase']=='state' and phases[1][2]['phase']=='action'
-        assert phases[0][2]['version'] == 2 and 'action_hmm_alpha' not in phases[0][2]
+        assert phases[0][2]['version'] == (3 if state_alpha != 1.0 else 2)
+        assert phases[0][2].get('state_hmm_alpha', 1.0) == state_alpha
+        assert 'action_hmm_alpha' not in phases[0][2] and 'state_hmm_alpha' not in phases[1][2]
         assert phases[1][2]['version'] == (3 if alpha != 1.0 else 2)
         assert phases[1][2].get('action_hmm_alpha', 1.0) == alpha
         assert ('hmm_prefix' in phases[0][2]) == (condition=='state_ctrlg')

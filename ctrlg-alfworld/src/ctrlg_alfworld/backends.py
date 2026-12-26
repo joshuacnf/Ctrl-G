@@ -129,10 +129,13 @@ class GenConfig:
     max_hmm_context_tokens: int = 1024
     enable_thinking: bool = True
     action_hmm_alpha: float = 1.0
+    state_hmm_alpha: float = 1.0
 
     def __post_init__(self):
-        if not 0 < self.action_hmm_alpha <= 1:
-            raise ValueError("action_hmm_alpha must be in (0, 1]; use hard masking to disable guidance")
+        for name in ("state_hmm_alpha", "action_hmm_alpha"):
+            alpha = getattr(self, name)
+            if type(alpha) not in (int, float) or not 0 < alpha <= 1:
+                raise ValueError(f"{name} must be in (0, 1]; use hard masking to disable guidance")
 
 
 class StructuredOutputMismatchError(RuntimeError):
@@ -624,7 +627,7 @@ class HFBackend(BaseBackend):
         prefix = list(context.token_ids) + self.tokenizer.encode(STATE_OPEN, add_special_tokens=False)
         processor = ctrlg.ConstraintLogitsProcessor(self.hmm_model, dfa, 1,
             self.cfg.max_state_tokens, ids, prefix_ids=prefix, suffix_ids=[],
-            terminal_log_probs=terminal, temperature=1.0)
+            terminal_log_probs=terminal, temperature=1.0, alpha=self.cfg.state_hmm_alpha)
         hard = HardDFALogitsProcessor(graph, prompt_length=len(ids),
             max_new_tokens=self.cfg.max_state_tokens, eos_token_id=self.tokenizer.eos_token_id)
         stopper = StopOnStrings([STATE_CLOSE], self.tokenizer, len(ids))
@@ -1111,9 +1114,15 @@ class VLLMBackend(HFBackend):
 
     def _guidance(self, graph, phase, minimum, maximum, **extra):
         from .vllm_guidance import graph_to_wire
+        version = 2
         if extra.get("hmm_prefix") is not None:
             extra["hmm_sha256"] = getattr(self, "runtime_info", {}).get("hmm_sha256")
-        return dict(version=2, graph=graph_to_wire(graph), phase=phase,
+            alpha = self.cfg.state_hmm_alpha if phase == "state" else self.cfg.action_hmm_alpha
+            if alpha != 1.0:
+                # Older workers reject unsupported phases instead of silently using 1.0.
+                version = 3
+                extra[f"{phase}_hmm_alpha"] = alpha
+        return dict(version=version, graph=graph_to_wire(graph), phase=phase,
                     minimum=minimum, maximum=maximum,
                     eos_token_id=self.tokenizer.eos_token_id, **extra)
 
@@ -1153,9 +1162,6 @@ class VLLMBackend(HFBackend):
     def _generate_hmm_span(self, prompt_text, dfa_graph, prefix_ids):
         spec = self._guidance(dfa_graph, "action", self.cfg.min_action_tokens,
             self.cfg.max_action_tokens, hmm_prefix=prefix_ids, terminal_eos=True)
-        if self.cfg.action_hmm_alpha != 1.0:
-            # Older workers reject v3 instead of silently running at full strength.
-            spec.update(version=3, action_hmm_alpha=self.cfg.action_hmm_alpha)
         # Unlike mask/prompt, Ctrl-G samples its terminal EOS after the closer.
         result = self._generate_until(prompt_text, [], self.cfg.max_action_tokens + 1,
             self.cfg.temperature if self.cfg.do_sample else None, guidance=spec,
