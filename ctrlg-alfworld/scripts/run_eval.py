@@ -30,6 +30,26 @@ ROOT = Path(__file__).resolve().parents[1]
 HMM_TRAINING_METADATA = "training_data_metadata.json"
 
 
+def read_episode_subset(path: Path, count: int) -> tuple[list[int], list[str]]:
+    """One-based reset numbers and game identities in the original split order."""
+    numbers, games = [], []
+    for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        number, _, game = line.partition("\t")
+        parts = Path(game).parts
+        if (not number.isdecimal() or len(parts) != 3 or parts[-1] != "game.tw-pddl"
+                or ".." in parts or game != "/".join(parts) or Path(game).is_absolute()):
+            raise ValueError(f"{path}:{line_number}: expected NUMBER<TAB>task/trial/game.tw-pddl")
+        if int(number) <= (numbers[-1] if numbers else 0):
+            raise ValueError(f"{path}:{line_number}: episode numbers must be positive and increasing")
+        if game in games:
+            raise ValueError(f"{path}:{line_number}: duplicate game {game}")
+        numbers.append(int(number))
+        games.append(game)
+    if not numbers or len(numbers) != count:
+        raise ValueError(f"Expected {count} selected episodes, found {len(numbers)} in {path}")
+    return numbers, games
+
+
 def resolve_hmm_path(
     condition,
     *,
@@ -122,8 +142,11 @@ def main():
         choices=["eval_in_distribution", "eval_out_of_distribution"],
     )
     parser.add_argument("--num_episodes", type=int, default=134)
-    parser.add_argument("--expected_gamefiles", type=Path,
-                        help="Verify the reset order against one task/trial/game.tw-pddl per line")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--expected_gamefiles", type=Path,
+                           help="Verify the reset order against one task/trial/game.tw-pddl per line")
+    selection.add_argument("--episode_subset", type=Path,
+                           help="Evaluate selected resets only, using NUMBER<TAB>task/trial/game.tw-pddl")
     parser.add_argument("--max_steps", type=int, default=50)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
@@ -166,7 +189,13 @@ def main():
         if alpha != 1.0 and not enabled:
             parser.error(f"--{phase}_hmm_alpha requires {phase} HMM guidance")
     expected_games = None
-    if args.expected_gamefiles:
+    episode_numbers = range(1, args.num_episodes + 1)
+    if args.episode_subset:
+        try:
+            episode_numbers, expected_games = read_episode_subset(args.episode_subset, args.num_episodes)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+    elif args.expected_gamefiles:
         expected_games = args.expected_gamefiles.read_text(encoding="utf-8").splitlines()
         if len(expected_games) != args.num_episodes or any(len(Path(g).parts) != 3 for g in expected_games):
             parser.error("--expected_gamefiles requires one task/trial/game.tw-pddl per episode")
@@ -203,6 +232,8 @@ def main():
     # separate Slurm array jobs receive the same ordered episode manifest.
     env_factory.game_files = sorted(env_factory.game_files)
     env_factory.num_games = len(env_factory.game_files)
+    if args.episode_subset and episode_numbers[-1] > env_factory.num_games:
+        parser.error(f"Selected episode {episode_numbers[-1]} exceeds split size {env_factory.num_games}")
     env = env_factory.init_env(batch_size=1)
 
     generation_config = GenConfig(
@@ -276,7 +307,13 @@ def main():
         args.backend == "hf" and str(args.device).startswith("cuda") and torch.cuda.is_available()
     )
     with open(episodes_path, "w") as output_file:
-        for episode_index in range(args.num_episodes):
+        previous_number = 0
+        for episode_index, number in enumerate(episode_numbers):
+            # TextWorld shuffles the registered games. Preserve the full split and
+            # advance past unselected resets without decoding or recording them.
+            for _ in range(previous_number + 1, number):
+                env.reset()
+            previous_number = number
             if track_cuda_memory:
                 torch.cuda.reset_peak_memory_stats(args.device)
             record = run_episode(
@@ -467,6 +504,8 @@ def main():
             for key, (successes, count) in sorted(per_type.items())
         },
     }
+    if args.episode_subset:
+        summary["episode_numbers"] = episode_numbers
     with open(summary_path, "w") as summary_file:
         json.dump(summary, summary_file, indent=2)
     print(json.dumps(summary["metrics"], indent=2))

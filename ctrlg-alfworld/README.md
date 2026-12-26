@@ -380,6 +380,48 @@ previous-action mismatches, consecutive repeats, inadmissible actions and
 inadmissible policy-required opens. Compare counts per step with E when the
 total number of steps differs.
 
+## Experiment G
+
+Submit both configurations from the repository root. The Slurm array allows
+both tasks to run concurrently when two H100s are available.
+
+```bash
+mkdir -p logs
+job=$(sbatch --parsable ctrlg-alfworld/slurm/eval_experiment_g.sh)
+job=${job%%;*}
+squeue -r -j "$job"
+```
+
+| Array index | Arm | State α | Action α |
+|---|---|---:|---:|
+| 0 | G1 | 1.0 | 0.5 |
+| 1 | G2 | 0.5 | 0.5 |
+
+Both tasks use Qwen3.5-9B with thinking enabled, checkpoint 824, k=8, seed
+42 and a 50-step limit. Set `HMM_K8` before submission if the checkpoint moved.
+Each task has an independent vLLM server and requests one H100 for up to
+12 hours. Logs use `logs/alfworld-g_ARRAYID_INDEX.{out,err}`.
+
+The 33 games are the union of the 16 pick-two and 27 multi-token target
+games after the first 30 in the original grid. Ten satisfy both criteria.
+Use these results for a targeted comparison. The sample overrepresents
+cases where the original configuration struggled.
+
+`--episode_subset configs/experiment_g_games.tsv` (relative to this directory)
+specifies a one-based reset number and a relative game path separated by a
+tab on each line. The evaluator preserves the original shuffled split, skips
+unselected resets without model calls, and verifies each selected path before
+decoding. The summary records the original numbers and actual paths.
+
+Each arm saves its summary, trace and state diagnostics under
+`results/alfworld/experiment_g_9b_k8_ARRAYID/{G1,G2}/k8/`. After both
+tasks complete, check their exit codes and archive the whole run.
+
+```bash
+sacct -j "$job" --format=JobID,State,Elapsed,ExitCode
+(cd results/alfworld && zip -r "experiment_g_9b_k8_${job}.zip" "experiment_g_9b_k8_${job}/")
+```
+
 ## Evaluation
 
 Start the worker server with `scripts/serve_vllm.py` as documented in

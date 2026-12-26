@@ -54,6 +54,63 @@ class EvalRoutingTests(unittest.TestCase):
         for checkpoint in (None, "checkpoint"):
             self.assertIsNone(run_eval.resolve_hmm_path(get_condition("state_mask"), hmm=checkpoint))
 
+    def test_experiment_g_subset(self):
+        numbers, games = run_eval.read_episode_subset(ROOT / "configs/experiment_g_games.tsv", 33)
+        self.assertEqual(numbers, [
+            36, 39, 43, 44, 47, 48, 54, 56, 58, 66, 71, 79, 81, 85, 86, 91, 94,
+            98, 101, 103, 105, 108, 109, 110, 113, 115, 118, 121, 123, 124, 125, 127, 129,
+        ])
+        self.assertEqual(sum(g.startswith("pick_two_obj") for g in games), 16)
+        self.assertTrue(set(games).isdisjoint((ROOT / "configs/experiment_d_games.txt").read_text().splitlines()))
+
+    def test_reject_invalid_subsets(self):
+        a, b = "task/a/game.tw-pddl", "task/b/game.tw-pddl"
+        with tempfile.TemporaryDirectory() as directory:
+            subset = Path(directory) / "games.tsv"
+            for text in [f"1\t{a}", f"0\t{a}\n2\t{b}", f"2\t{a}\n1\t{b}", f"1\t{a}\n1\t{b}",
+                         f"1\t{a}\n2\t{a}", f"1\t{a}\n2\tgame.tw-pddl", f"1\t{a}\n?\t{b}"]:
+                with self.subTest(text=text), self.assertRaises(ValueError):
+                    subset.write_text(text)
+                    run_eval.read_episode_subset(subset, 2)
+
+    def test_subset_skips_resets_and_checks_each_selected_game(self):
+        games = [f"pick_and_place_simple/trial{i}/game.tw-pddl" for i in (4, 1, 3, 2, 5)]
+        paths = ["/games/" + game for game in games]
+        factory = SimpleNamespace(game_files=paths, init_env=Mock())
+        env = factory.init_env.return_value
+        environment = ModuleType("alfworld.agents.environment")
+        environment.get_environment = Mock(return_value=Mock(return_value=factory))
+        modules = {"alfworld": ModuleType("alfworld"), "alfworld.agents": ModuleType("alfworld.agents"),
+                   "alfworld.agents.environment": environment}
+        modules["alfworld"].agents = modules["alfworld.agents"]
+        modules["alfworld.agents"].environment = environment
+        with tempfile.TemporaryDirectory() as directory, patch.dict(sys.modules, modules), \
+                patch.object(run_eval, "HFBackend") as backend, patch.object(run_eval, "runtime_versions", return_value={}):
+            root = Path(directory)
+            subset = root / "games.tsv"
+            subset.write_text("".join(f"{i}\t{games[i-1]}\n" for i in (2, 4, 5)))
+            backend.return_value.cfg = run_eval.GenConfig()
+            backend.return_value.tokenizer.encode.return_value = []
+            argv = ["run_eval.py", "--backend", "hf", "--model", "test", "--condition", "state_mask",
+                    "--device", "cpu", "--max_steps", "0", "--num_episodes", "3", "--episode_subset", str(subset)]
+            def reset(game):
+                return ["Welcome\n\nRoom\n\nYour task is to: look around"], {"extra.gamefile": [game]}
+
+            env.reset.side_effect = [reset(p) for p in paths]
+            with patch.object(sys, "argv", argv + ["--out", directory]):
+                run_eval.main()
+            self.assertEqual(env.reset.call_count, 5)
+            self.assertEqual(factory.game_files, sorted(paths))
+            summary = json.loads((root / "summary_state_mask.json").read_text())
+            self.assertEqual(summary["episode_numbers"], [2, 4, 5])
+            self.assertEqual(summary["episode_gamefiles"], [paths[1], paths[3], paths[4]])
+            self.assertEqual(summary["metrics"]["episodes"], 3)
+
+            env.reset.side_effect = [reset(paths[0]), reset(paths[2])]
+            with patch.object(sys, "argv", argv + ["--out", str(root / "wrong")]), \
+                    self.assertRaisesRegex(ValueError, "Episode order mismatch"):
+                run_eval.main()
+
     def test_hmm_provenance_must_match(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
