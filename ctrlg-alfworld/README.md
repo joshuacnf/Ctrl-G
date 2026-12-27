@@ -422,6 +422,46 @@ sacct -j "$job" --format=JobID,State,Elapsed,ExitCode
 (cd results/alfworld && zip -r "experiment_g_9b_k8_${job}.zip" "experiment_g_9b_k8_${job}/")
 ```
 
+## Experiment H
+
+Run the three Qwen3.5-4B conditions on all 134 unseen ALFWorld games.
+The launcher uses the original grid order in `configs/eval_ood_seed42_games.txt`
+and verifies each game before decoding. All tasks use thinking on, greedy
+decoding, seed 42, a 50-step limit and the same skills and environment.
+
+| Slurm index | Arm | Condition | Output folder | State α | Action α |
+|---|---|---|---|---:|---:|
+| 0 | H1 | Prompt only | `prompt_only` | — | — |
+| 1 | H2 | Hard masking only | `mask_only` | — | — |
+| 2 | H3 | Ctrl-G with hard masking and k=8 HMM | `k8` | 0.5 | 0.5 |
+
+From the repository root, set `HMM_K8` to the trained **4B** checkpoint.
+The example uses the launcher's default. Each task requests one H100 and
+starts its own vLLM server. All three can run concurrently when resources
+are available. Only H3 loads the HMM.
+
+```bash
+export HMM_K8=results/alfworld/hmm_context_model_4b_k8_v1/checkpoint-824
+mkdir -p logs
+job=$(sbatch --parsable ctrlg-alfworld/slurm/eval_experiment_h.sh)
+job=${job%%;*}
+echo "$job"
+squeue -r -j "$job"
+```
+
+Logs are in `logs/alfworld-h_ARRAYID_INDEX.{out,err}`. Once all three tasks
+have completed successfully, run the paired analysis and archive the entire
+directory. The report includes success, steps, generation time and the
+Ctrl-G versus hard-mask comparison. The k=4 condition is intentionally absent.
+
+```bash
+sacct -j "$job" --format=JobID,State,Elapsed,ExitCode
+run="results/alfworld/experiment_h_4b_${job}"
+.venv-alfworld/bin/python ctrlg-alfworld/scripts/summarize_results.py \
+  --results "$run" --out "$run/grid_summary.json"
+(cd results/alfworld && zip -r "experiment_h_4b_${job}.zip" "experiment_h_4b_${job}/")
+```
+
 ## Evaluation
 
 Start the worker server with `scripts/serve_vllm.py` as documented in
@@ -562,8 +602,8 @@ ALLOW_HMM_PROMPT_MISMATCH=1 ALLOW_SKILLS_MISMATCH=1 \
 ```
 
 Array indices 0/1/2/3 select k8/k4/prompt-only/mask-only; the example skips k4.
-The grid summarizer requires both k8 and k4, so run index 1 as well for a full
-grid report. Use a fresh output directory for any arms that already have
+The grid summarizer includes k4 when its summary is present.
+Use a fresh output directory for any arms that already have
 evaluation artifacts.
 
 `scripts/submit_all.sh` starts fresh collections in `9b_context_rollout_v1`
