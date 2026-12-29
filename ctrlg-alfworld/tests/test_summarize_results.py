@@ -166,6 +166,10 @@ class SummaryTests(unittest.TestCase):
                 validate(values)
             for value in values.values():
                 value["enable_thinking"] = False
+            with self.assertRaisesRegex(ValueError, "thinking mode"):
+                validate(values)
+            for value in values.values():
+                value["allow_hmm_thinking_mismatch"] = True
             validate(values)
 
     def test_mask_arm_requires_matched_constraints_settings_and_no_hmm(self):
@@ -388,11 +392,42 @@ class SummaryTests(unittest.TestCase):
             self.assertEqual(output["ctrlg_effect"][arm]["mean_action_latency_seconds"], latency_delta)
             self.assertEqual(output["hmm_artifacts"][arm], {
                 "path": f"checkpoint_{arm}", "sha256": f"hash_{arm}",
-                "hmm_context_steps": steps,
+                "hmm_context_steps": steps, "training_enable_thinking": True,
+                "hmm_scope": "state_and_action", "max_hmm_prefix_tokens": None,
+                "state_hmm_alpha": 1.0, "action_hmm_alpha": 1.0,
             })
         self.assertEqual(output["per_rule"]["k8"]["activations"], {"rule": 2})
         self.assertEqual(output["per_rule"]["k4"]["violations"], {"rule": 1})
         self.assertEqual(output["per_rule"]["prompt_only"]["violations"], {})
+
+    def test_report_preserves_guidance_and_detects_mixed_weights(self):
+        values = grid_summaries()
+        for arm in ("k8", "k4"):
+            values[arm].update(state_hmm_alpha=1.0, action_hmm_alpha=0.5)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write_summaries(root, values)
+            output = self.run_main(root)
+        for arm in ("k8", "k4"):
+            artifact = output["hmm_artifacts"][arm]
+            self.assertEqual(artifact["state_hmm_alpha"], 1.0)
+            self.assertEqual(artifact["action_hmm_alpha"], 0.5)
+        values["k4"]["action_hmm_alpha"] = 1.0
+        with self.assertRaisesRegex(ValueError, "action_hmm_alpha"):
+            module.validate_grid(values)
+
+    def test_state_only_and_legacy_prefix_limit(self):
+        for scope in ("state_and_action", "state_only"):
+            values = summaries()
+            values["state_ctrlg"].update(max_hmm_prefix_tokens=0, hmm_scope=scope)
+            if scope == "state_only":
+                values["state_ctrlg"].update(state_hmm_alpha=0.5, action_hmm_alpha=None)
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.write_summaries(root, values, grid=False)
+                report = self.run_main(root)
+            self.assertEqual(report["hmm_artifact"]["hmm_scope"], "state_only")
+            self.assertIsNone(report["hmm_artifact"]["action_hmm_alpha"])
 
     def test_grid_cli_without_k4_reports_only_available_arms(self):
         for has_mask in (False, True):
@@ -474,7 +509,9 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(output["design"], "matched two-condition comparison")
         self.assertEqual(output["estimand"], "state_ctrlg minus state_prompt")
         self.assertEqual(set(output["conditions"]), {"state_ctrlg", "state_prompt"})
-        self.assertEqual(output["hmm_artifact"], {"path": "h", "sha256": "hh"})
+        self.assertEqual(output["hmm_artifact"]["path"], "h")
+        self.assertEqual(output["hmm_artifact"]["sha256"], "hh")
+        self.assertEqual(output["hmm_artifact"]["action_hmm_alpha"], 1.0)
         self.assertEqual(output["ctrlg_effect"]["success_rate"], 0.0)
 
     def test_source_mismatch_requires_override_and_records_hashes(self):

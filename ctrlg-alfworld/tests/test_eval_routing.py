@@ -31,7 +31,7 @@ class EvalRoutingTests(unittest.TestCase):
             "constrained_state_collection": False,
             "hmm_sequence_format": "context_state_action_censored_v1",
             "hmm_context_format": "observable_trajectory_json_v1",
-            "hmm_context_steps": 1, "max_hmm_context_tokens": 1024,
+            "hmm_context_steps": 8, "max_hmm_context_tokens": 1024,
             "selection_policy": "all_observed_attempts",
             "model": "model-a",
             "tokenizer": "model-a",
@@ -54,14 +54,14 @@ class EvalRoutingTests(unittest.TestCase):
         for checkpoint in (None, "checkpoint"):
             self.assertIsNone(run_eval.resolve_hmm_path(get_condition("state_mask"), hmm=checkpoint))
 
-    def test_experiment_g_subset(self):
-        numbers, games = run_eval.read_episode_subset(ROOT / "configs/experiment_g_games.tsv", 33)
+    def test_diagnostic_subset(self):
+        numbers, games = run_eval.read_episode_subset(ROOT / "configs/diagnostic_games.tsv", 33)
         self.assertEqual(numbers, [
             36, 39, 43, 44, 47, 48, 54, 56, 58, 66, 71, 79, 81, 85, 86, 91, 94,
             98, 101, 103, 105, 108, 109, 110, 113, 115, 118, 121, 123, 124, 125, 127, 129,
         ])
         self.assertEqual(sum(g.startswith("pick_two_obj") for g in games), 16)
-        self.assertTrue(set(games).isdisjoint((ROOT / "configs/experiment_d_games.txt").read_text().splitlines()))
+        self.assertTrue(set(games).isdisjoint((ROOT / "configs/eval_ood_seed42_games.txt").read_text().splitlines()[:30]))
 
     def test_reject_invalid_subsets(self):
         a, b = "task/a/game.tw-pddl", "task/b/game.tw-pddl"
@@ -110,6 +110,17 @@ class EvalRoutingTests(unittest.TestCase):
             with patch.object(sys, "argv", argv + ["--out", str(root / "wrong")]), \
                     self.assertRaisesRegex(ValueError, "Episode order mismatch"):
                 run_eval.main()
+
+            # A short pilot consumes the prefix of the full manifest.
+            manifest = root / "games.txt"
+            manifest.write_text("\n".join(games))
+            env.reset.side_effect = [reset(p) for p in paths]
+            pilot = root / "pilot"
+            with patch.object(sys, "argv", argv[:-2] + [
+                    "--expected_gamefiles", str(manifest), "--out", str(pilot)]):
+                run_eval.main()
+            summary = json.loads((pilot / "summary_state_mask.json").read_text())
+            self.assertEqual(summary["episode_gamefiles"], paths[:3])
 
     def test_hmm_provenance_must_match(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -255,8 +266,9 @@ class EvalRoutingTests(unittest.TestCase):
                     "--config", str(config), "--out", directory,
                     "--backend", "hf", "--num_episodes", "0", "--device", "cpu", "--allow-skills-mismatch",
                     "--allow-hmm-prompt-mismatch",
-                    *(["--action_hmm_alpha", "0.5"] if condition == "state_ctrlg" else []),
-                    *(["--state_hmm_alpha", "0.5"] if condition == "state_ctrlg" and enabled else []),
+                    *(["--allow-hmm-thinking-mismatch"] if not enabled else []),
+                    *(["--state_hmm_alpha", "1", "--max_hmm_prefix_tokens", "0"]
+                      if condition == "state_ctrlg" and not enabled else []),
                     *([] if enabled else ["--thinking", "off"]),
                 ]), patch.object(run_eval, "HFBackend"), patch.object(run_eval, "runtime_versions", return_value={}):
                     for old_result in root.glob("summary_*.json"):
@@ -274,7 +286,10 @@ class EvalRoutingTests(unittest.TestCase):
                     backend_kwargs = run_eval.HFBackend.call_args.kwargs
                     if condition == "state_ctrlg":
                         self.assertEqual(backend_kwargs["gen_config"].action_hmm_alpha, 0.5)
-                        self.assertEqual(summary["action_hmm_alpha"], 0.5)
+                        self.assertEqual(summary["hmm_context_steps"], 8)
+                        self.assertEqual(summary["hmm_scope"], "state_and_action" if enabled else "state_only")
+                        self.assertEqual(summary["action_hmm_alpha"], 0.5 if enabled else None)
+                        self.assertEqual(summary["allow_hmm_thinking_mismatch"], not enabled)
                         state_alpha = 0.5 if enabled else 1.0
                         self.assertEqual(backend_kwargs["gen_config"].state_hmm_alpha, state_alpha)
                         self.assertEqual(summary["state_hmm_alpha"], state_alpha)
@@ -291,6 +306,19 @@ class EvalRoutingTests(unittest.TestCase):
                         self.assertIsNone(summary["hmm_sha256"])
                         self.assertEqual(summary["hmm_scope"], "none")
             self.assertEqual(json.loads(metadata_path.read_text()), metadata)
+
+    def test_thinking_transfer_requires_explicit_opt_in(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / run_eval.HMM_TRAINING_METADATA
+            for training, evaluation in ((True, False), (False, True)):
+                metadata = dict(self.hmm_metadata(), enable_thinking=training)
+                path.write_text(json.dumps(metadata))
+                kw = dict(skillset=self.skills, model="model-a", enable_thinking=evaluation)
+                with self.assertRaisesRegex(ValueError, "thinking"):
+                    run_eval.validate_hmm_provenance(directory, **kw)
+                _, original = run_eval.validate_hmm_provenance(
+                    directory, **kw, allow_hmm_thinking_mismatch=True)
+                self.assertEqual(original, metadata)
 
     def test_missing_provenance_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:

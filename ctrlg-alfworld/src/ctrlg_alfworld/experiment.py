@@ -6,6 +6,10 @@ from dataclasses import dataclass
 from enum import Enum
 
 
+DEFAULT_HMM_CONTEXT_STEPS = 8
+DEFAULT_HMM_ALPHA = 0.5
+
+
 class ConditionName(str, Enum):
     STATE_PROMPT = "state_prompt"
     STATE_CTRLG = "state_ctrlg"

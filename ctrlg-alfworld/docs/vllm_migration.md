@@ -1,5 +1,11 @@
 # ctrlg-alfworld vLLM migration
 
+See the [current Slurm grid](../README.md#standard-slurm-grid) and
+[experiment history](experiment_history.md) for the k8 evaluation defaults.
+Both ALFWorld guidance weights now default to 0.5. The underlying Ctrl-G
+processor still defaults to 1.0. The validation report and inventory below
+describe the original migration revision.
+
 The replacement prompt format is `canonical_action_observation_v2`. Recollect
 rollouts and retrain the HMM; old or mixed prompt-format samples, resume inputs,
 checkpoints, and evaluation traces are rejected. Historical artifacts are never
@@ -65,10 +71,10 @@ reference, which needs a Transformers release with native Qwen3.5 support.
 pip install -e . -e 'ctrlg-alfworld[vllm]'
 export PYTHONPATH="$PWD/ctrlg-alfworld/src:$PWD${PYTHONPATH:+:$PYTHONPATH}"
 MODEL=Qwen/Qwen3.5-9B
-HMM=/path/to/new-format/checkpoint-112
+HMM=/path/to/new-format/k8/checkpoint-824
 python ctrlg-alfworld/scripts/serve_vllm.py --model "$MODEL" --hmm "$HMM" \
-  --manifest out/vllm-server.json --gpu-memory-utilization 0.70 \
-  --guidance-memory-gib 8
+  --manifest out/vllm-server.json --gpu-memory-utilization 0.45 \
+  --guidance-memory-gib 22
 # In another shell, with the same environment:
 for CONDITION in state_prompt state_mask state_ctrlg; do
   HMM_ARGS=()
@@ -86,7 +92,7 @@ new-format checkpoint:
 
 ```bash
 for CONDITION in state_prompt state_mask state_ctrlg; do
-  MODEL=Qwen/Qwen3.5-9B HMM=/path/to/new-format/checkpoint-112 \
+  MODEL=Qwen/Qwen3.5-9B HMM=/path/to/new-format/k8/checkpoint-824 \
     sbatch ctrlg-alfworld/slurm/alfworld_eval.sh "$CONDITION" 1 2
 done
 ```
@@ -166,7 +172,7 @@ flag. ALFWorld sends text only, so image/video encoder profiling is unnecessary.
 The manifest records this setting; prompts, HMM evidence, generation limits,
 prefix caching, compilation, and guidance checks retain their settings.
 
-`eval_grid.sh` prints its batch start and environment activation immediately.
+`eval_grid.sh` prints the condition, model and output path before environment activation.
 The shared launcher starts unbuffered Python, prints readiness progress and a
 process CPU/RSS/wait-channel snapshot every 30 seconds, and reports elapsed time
 when the API becomes ready. It also reports premature server exit codes and the
@@ -488,7 +494,7 @@ because their explicit observable-context and target serialization was retained.
 | `ctrlg-alfworld/scripts/benchmark_prefix_cache.py` | Added preparation and replay of a fixed three-step, three-phase prompt fixture. Cache-on/off measurements send identical saved token IDs and fixed executed trajectories. Synthetic feedback crosses hybrid checkpoint boundaries; measured requests decode one token by default to isolate prefill timing. Records fixture identity, per-request token/cache/latency data, visible-GPU memory snapshots, and phase totals. Can require observed reuse beyond the current canonical prefix and beyond initial history. |
 | `ctrlg-alfworld/slurm/benchmark_prefix_cache.sh` | Added a bounded one-hour cluster job that prepares the fixture, restarts fresh cache-on and cache-off servers, requires reuse in the enabled run, checks identical fixture/logical-input identities, and writes a comparison report plus raw records and server logs. |
 | `ctrlg-alfworld/README.md` | Updated prompt-format, history, thinking-off, artifact compatibility, and evaluation instructions; linked the detailed migration guide and supplied manifest-aware commands. |
-| `ctrlg-alfworld/VLLM_MIGRATION.md` | Added the architecture and compatibility explanation, dependency/API sources, setup and Slurm smoke commands, memory/cache configuration, telemetry definitions, reproducible benchmark procedure, validation results, and remaining runtime limitations. This complete inventory is the documentation follow-up requested after implementation. |
+| `ctrlg-alfworld/docs/vllm_migration.md` | Documents the architecture, dependencies, Slurm smoke commands, memory and cache configuration, telemetry, benchmark procedure and runtime limits. |
 
 ### Tests
 

@@ -8,7 +8,7 @@ import torch.distributed as dist
 
 from tqdm import tqdm
 from ctrlg import HMM
-from ctrlg.checkpoints import CheckpointRetention
+from ctrlg.checkpoints import CheckpointRetention, guarded_training
 from datetime import timedelta
 
 def apply_dropout(input_ids, dropout, vocab_size, eos_token_id):
@@ -18,17 +18,24 @@ def apply_dropout(input_ids, dropout, vocab_size, eos_token_id):
     return input_ids
 
 
+@guarded_training
 def train_hmm(rank, world_size,
     model_path, checkpoint, save_per_step,
     data_path, dataset, total_chunks, batch_size, sample_length,
-    em_schedule, log_file, dropout, pseudocount, device=None):
+    em_schedule, log_file, dropout, pseudocount, device=None, *,
+    allow_checkpoint_rollback=False, run_arguments=None):
 
     device = device or f'cuda:{rank}'
 
     hmm_model = HMM.from_pretrained(f'{model_path}/checkpoint-{checkpoint}', map_location='cpu').to(device)
     hidden_states, vocab_size, eos_token_id = hmm_model.hidden_states, hmm_model.vocab_size, hmm_model.eos_token_id
     eps_cuda = torch.tensor([1e-7], device=device)
-    retention = CheckpointRetention(model_path, checkpoint, log_file) if rank == 0 else None
+    retention = (CheckpointRetention(model_path, checkpoint, log_file,
+                                     allow_checkpoint_rollback=allow_checkpoint_rollback)
+                 if rank == 0 else None)
+    if rank == 0 and run_arguments is not None:
+        with open(log_file, 'a+', encoding='utf-8') as fout:
+            fout.write(str(run_arguments) + '\n')
 
     dev_data = torch.load(f'{data_path}/{dataset}.dev')[:, :sample_length]
     dev_size = dev_data.shape[0]
@@ -132,6 +139,8 @@ if __name__ == '__main__':
 
     arg_parser.add_argument('--model_path', default='', type=str)
     arg_parser.add_argument('--checkpoint', default=50, type=int)
+    arg_parser.add_argument('--allow_checkpoint_rollback', action='store_true',
+                            help='Allow resume behind newer checkpoints; retention may prune them.')
     arg_parser.add_argument('--save_per_step', default=150, type=int,
                             help='Periodic save interval; retain only latest and best dev-NLL checkpoints.')
 
@@ -152,13 +161,10 @@ if __name__ == '__main__':
     rank = int(os.environ["LOCAL_RANK"])
     world_size = int(os.environ["WORLD_SIZE"])
 
-    if rank == 0:
-        with open(args.log_file, 'a+') as fout:
-            fout.write(str(vars(args)) + '\n')
-
     em_schedule = [tuple([int(y) for y in x.split(',')]) for x in args.em_schedule.split(';') if x != '']
 
     train_hmm(rank, world_size,
         args.model_path, args.checkpoint, args.save_per_step,
         args.data_path, args.dataset, args.total_chunks, args.batch_size, args.sample_length,
-        em_schedule, args.log_file, args.dropout, args.pseudocount)
+        em_schedule, args.log_file, args.dropout, args.pseudocount,
+        allow_checkpoint_rollback=args.allow_checkpoint_rollback, run_arguments=vars(args))

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import torch
 
+from .experiment import DEFAULT_HMM_CONTEXT_STEPS
 from .hmm_context import HMM_SEQUENCE_FORMAT, HMM_CONTEXT_FORMAT, PADDING_TOKEN_ID, build_hmm_context
 from .collection import ROLLOUT_SAMPLE_FORMAT, attach_hmm_context
 
@@ -316,7 +317,7 @@ def validate_record(record: dict, *, source: str = "record") -> None:
         )
 
 
-def build_contextual_records(tokenizer, records, history_path, *, k=1, max_tokens=1024):
+def build_contextual_records(tokenizer, records, history_path, *, k=DEFAULT_HMM_CONTEXT_STEPS, max_tokens=1024):
     """Join attempts to their earlier executed turns, rebuilding C_t at build time."""
     if k < 0 or max_tokens < 1:
         raise ValueError("HMM context k must be nonnegative and token budget positive")

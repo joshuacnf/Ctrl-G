@@ -8,7 +8,7 @@ from .prompts import (
     task_key_from_gamefile
 )
 from .hmm_context import build_hmm_context
-from .experiment import ExperimentCondition, get_condition
+from .experiment import DEFAULT_HMM_CONTEXT_STEPS, ExperimentCondition, get_condition
 from .skills import SkillSet
 from .constraints import (
     PolicyCompilationError,
@@ -155,7 +155,7 @@ def run_episode(
             print(prompt_text)
 
         context = build_hmm_context(backend.tokenizer, task_description, initial_obs,
-            obs, steps, k=getattr(cfg, "hmm_context_steps", 1),
+            obs, steps, k=getattr(cfg, "hmm_context_steps", DEFAULT_HMM_CONTEXT_STEPS),
             max_tokens=getattr(cfg, "max_hmm_context_tokens", 1024))
         turn = backend.generate_turn(
             prompt_text,

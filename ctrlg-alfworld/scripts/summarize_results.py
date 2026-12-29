@@ -45,7 +45,7 @@ COMPARABILITY_FIELDS = (
     "hmm_sequence_format", "hmm_context_format", "hmm_context_steps", "max_hmm_context_tokens",
     "max_state_tokens",
     "max_action_tokens", "min_action_tokens", "temperature",
-    "rollout_temperature", "max_hmm_prefix_tokens", "num_episodes",
+    "rollout_temperature", "num_episodes",
     "sample_actions", "sample_head", "device",
     "dtype", "config_sha256", "skills_sha256", "schema_version",
     "policy_version", "source_tree_sha256",
@@ -341,6 +341,17 @@ def compare_episodes(
     }
 
 
+def guidance_settings(summary: dict) -> dict:
+    """Recover the effective scope for pre-alpha runs, including the zero-prefix ablation."""
+    state_only = summary.get("max_hmm_prefix_tokens") == 0
+    return {
+        "hmm_scope": "state_only" if state_only else "state_and_action",
+        "state_hmm_alpha": summary.get("state_hmm_alpha", 1.0),
+        "action_hmm_alpha": None if state_only else summary.get("action_hmm_alpha", 1.0),
+        "max_hmm_prefix_tokens": summary.get("max_hmm_prefix_tokens"),
+    }
+
+
 def validate_comparable(
     summaries: dict[str, dict], *, hmm_context_steps: int | None = None,
     allow_source_mismatch: bool = False,
@@ -373,6 +384,8 @@ def validate_comparable(
         if candidate.get("condition") != condition:
             problems.append(f"{condition}: expected condition {condition!r}")
         expected = get_condition(condition)
+        if not expected.use_hmm and any(candidate.get(f"{p}_hmm_alpha") is not None for p in ("state", "action")):
+            problems.append(f"{condition}: unexpected HMM alpha on an unguided arm")
         if candidate["prompt_format"] != PROMPT_FORMAT:
             problems.append(f"{condition}: expected prompt_format {PROMPT_FORMAT!r}")
         if candidate.get("backend") == "vllm":
@@ -454,8 +467,25 @@ def validate_comparable(
             problems.append(f"state_ctrlg: HMM provenance {field} mismatch")
     if provenance.get("hmm_sequence_format") != HMM_SEQUENCE_FORMAT or provenance.get("hmm_context_format") != HMM_CONTEXT_FORMAT:
         problems.append("state_ctrlg: obsolete HMM sequence/context format")
-    if candidate.get("hmm_scope") != "state_and_action":
-        problems.append("state_ctrlg: expected state and action HMM guidance")
+    training_thinking = provenance.get("enable_thinking", True)
+    if type(training_thinking) is not bool:
+        problems.append("state_ctrlg: invalid training enable_thinking")
+    elif (training_thinking != candidate.get("enable_thinking", True)
+          and candidate.get("allow_hmm_thinking_mismatch") is not True):
+        problems.append("state_ctrlg: HMM thinking mode differs without an explicit transfer override")
+    settings = guidance_settings(candidate)
+    # Old summaries always said state_and_action even when the prefix cap disabled it.
+    legacy_scope = settings["hmm_scope"] == "state_only" and candidate.get("hmm_scope") == "state_and_action"
+    if not legacy_scope and candidate.get("hmm_scope") != settings["hmm_scope"]:
+        problems.append("state_ctrlg: inconsistent hmm_scope and max_hmm_prefix_tokens")
+    for phase in ("state", "action"):
+        if phase == "action" and settings["hmm_scope"] == "state_only":
+            if candidate["metrics"].get("hmm_applied_rate", 0) != 0:
+                problems.append("state_ctrlg: action guidance applied during state-only evaluation")
+            continue
+        alpha = settings[f"{phase}_hmm_alpha"]
+        if type(alpha) not in (int, float) or not 0 < alpha <= 1:
+            problems.append(f"state_ctrlg: invalid {phase}_hmm_alpha")
     if problems:
         raise ValueError(
             "condition summaries are not a comparable matched pair:\n- "
@@ -472,6 +502,11 @@ def validate_grid(
     missing = [arm for arm in ("k8", "prompt_only") if arm not in summaries]
     if missing:
         raise ValueError(f"missing grid arms: {', '.join(missing)}")
+    if "k4" in summaries:
+        k8 = guidance_settings(summaries["k8"])
+        for key, value in guidance_settings(summaries["k4"]).items():
+            if value != k8[key]:
+                raise ValueError(f"k4: {key} differs from k8")
     for arm, (condition, context_steps) in GRID_ARMS.items():
         if condition == "state_prompt" or arm not in summaries:
             continue
@@ -587,7 +622,12 @@ def main():
         },
     }
     artifacts = {
-        arm: {"path": summaries[arm]["hmm"], "sha256": summaries[arm]["hmm_sha256"]}
+        arm: {
+            "path": summaries[arm]["hmm"], "sha256": summaries[arm]["hmm_sha256"],
+            "hmm_context_steps": summaries[arm]["hmm_context_steps"],
+            "training_enable_thinking": summaries[arm]["hmm_provenance"].get("enable_thinking", True),
+            **guidance_settings(summaries[arm]),
+        }
         for arm in treatments
     }
     effects = {
@@ -595,10 +635,7 @@ def main():
         for arm in treatments
     }
     if is_grid:
-        output["hmm_artifacts"] = {
-            arm: {**artifacts[arm], "hmm_context_steps": summaries[arm]["hmm_context_steps"]}
-            for arm in treatments
-        }
+        output["hmm_artifacts"] = artifacts
         output["ctrlg_effect"] = effects
     else:
         output["hmm_artifact"] = artifacts["state_ctrlg"]

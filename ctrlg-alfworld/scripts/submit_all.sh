@@ -4,10 +4,9 @@ set -euo pipefail
 # Raw unmasked collections start fresh. RESUME=1 requires
 # an existing collection with the same raw version and retry policy.
 RESUME=${RESUME:-0}
-THINKING=${THINKING:-on}
-THINKING_SUFFIX=
-case "$THINKING" in
-    on) ;;
+# Match evaluation by default. Transfer experiments must opt into thinking off.
+case "${THINKING:=on}" in
+    on) THINKING_SUFFIX= ;;
     off) THINKING_SUFFIX=_thinking_off ;;
     *) echo "THINKING must be on or off" >&2; exit 2 ;;
 esac

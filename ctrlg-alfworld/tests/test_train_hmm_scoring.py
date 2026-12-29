@@ -212,6 +212,15 @@ def test_trainers_keep_best_nll_and_latest_across_resume(tmp_path, monkeypatch, 
     assert {path.name for path in model_path.glob('checkpoint-*')} == {'checkpoint-2', 'checkpoint-7'}
     assert select_best_checkpoint(log, model_path)['best_checkpoint'] == 2
 
+    # Deliberate rollback uses the same explicit flag in both trainer APIs.
+    # The known best remains recoverable from the preceding run's legacy log.
+    with log.open('a') as output:
+        output.write(marker)
+    scores([-1.])
+    module.train_hmm(0, 1, model_path, 2, 2, tmp_path, 'data', 3, 2, None,
+                     [], log, 0, .001, device='cpu', allow_checkpoint_rollback=True)
+    assert {path.name for path in model_path.glob('checkpoint-*')} == {'checkpoint-2'}
+
 
 def test_legacy_joint_scores_are_explicit_and_use_same_truncation(tmp_path, monkeypatch):
     write_dataset(tmp_path, versioned=False)
@@ -267,3 +276,38 @@ def test_conditional_likelihood_handles_mixed_contexts_censoring_and_padding():
         actual = float(model.conditional_loglikelihood(TRAIN, CONTEXTS, batch_size))
         assert actual == pytest.approx(expected, abs=3e-6)
         assert actual != pytest.approx(float(model.loglikelihood(TRAIN, batch_size)))
+
+
+@pytest.mark.parametrize('source', ['distillation/train_hmm.py', 'distillation_vllm/train_hmm.py'])
+@pytest.mark.parametrize('checkpoint', [0, 2])
+def test_reused_output_rejected_before_loading_or_logging(tmp_path, monkeypatch, source, checkpoint):
+    spec = importlib.util.spec_from_file_location('guarded_trainer', SOURCE.parents[1] / source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    (tmp_path / f'checkpoint-{checkpoint}').mkdir()
+    (tmp_path / 'checkpoint-8').mkdir()
+    log = tmp_path / 'train.log'
+    log.write_text('original log\n')
+    monkeypatch.setattr(module.HMM, 'from_pretrained', lambda *args, **kwargs: pytest.fail('loaded before guard'))
+    with pytest.raises(ValueError, match='step 0|allow_checkpoint_rollback'):
+        module.train_hmm(0, 1, tmp_path, checkpoint, 2, tmp_path, 'data', 3, 2, None,
+                         [], log, 0, .001, device='cpu', run_arguments={'model_path': str(tmp_path)})
+    assert log.read_text() == 'original log\n'
+    assert not (tmp_path / '.training.lock').exists()
+    assert (tmp_path / 'checkpoint-8').is_dir()
+
+
+def test_validation_disabled_trainer_rotates_latest_across_resumes(tmp_path, monkeypatch):
+    write_dataset(tmp_path)
+    model = small_hmm()
+    monkeypatch.setattr(trainer.HMM, 'from_pretrained', lambda *args, **kwargs: model)
+    monkeypatch.setattr(trainer.dist, 'all_reduce', lambda *args, **kwargs: None)
+    monkeypatch.setattr(trainer, 'tqdm', lambda values: values)
+    monkeypatch.setattr(trainer, 'evaluation_scores', lambda *args: pytest.fail('validation evaluated'))
+    monkeypatch.setattr(model, 'save_pretrained', lambda path: Path(path).mkdir())
+    output = tmp_path / 'model'
+    (output / 'checkpoint-2').mkdir(parents=True)
+    for initial in (2, 3, 4):
+        trainer.train_hmm(0, 1, output, initial, 100, tmp_path, 'data', 3, 2, None,
+                          [(1, 1)], output / 'train.log', 0, .001, device='cpu', validation=False)
+        assert {path.name for path in output.glob('checkpoint-*')} == {f'checkpoint-{initial + 1}'}

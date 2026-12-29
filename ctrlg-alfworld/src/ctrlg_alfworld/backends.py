@@ -23,6 +23,7 @@ from .constraints import (
     regex_fsm,
     tokenize_fixed_suffix,
 )
+from .experiment import DEFAULT_HMM_ALPHA, DEFAULT_HMM_CONTEXT_STEPS
 from .generation import (
     GeneratedChunk,
     HeadGeneration,
@@ -125,11 +126,11 @@ class GenConfig:
     seed: int = 42
     max_hmm_prefix_tokens: int | None = None
     collection_max_attempts: int = 5
-    hmm_context_steps: int = 1
+    hmm_context_steps: int = DEFAULT_HMM_CONTEXT_STEPS
     max_hmm_context_tokens: int = 1024
     enable_thinking: bool = True
-    action_hmm_alpha: float = 1.0
-    state_hmm_alpha: float = 1.0
+    action_hmm_alpha: float = DEFAULT_HMM_ALPHA
+    state_hmm_alpha: float = DEFAULT_HMM_ALPHA
 
     def __post_init__(self):
         for name in ("state_hmm_alpha", "action_hmm_alpha"):

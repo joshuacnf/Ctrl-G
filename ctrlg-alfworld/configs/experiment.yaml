@@ -14,18 +14,20 @@ experiment:
   beam_size: 1
   temperature: 1.0
   rollout_temperature: 0.7
+  state_hmm_alpha: 0.5
+  action_hmm_alpha: 0.5
   max_hmm_prefix_tokens: null
-  hmm_context_steps: 1
+  hmm_context_steps: 8
   max_hmm_context_tokens: 1024
 
 distillation:
-  prompt_format: "state_with_persistent_history_no_oracle_v1"
+  prompt_format: "canonical_action_observation_v2"
   hmm_sequence_format: "context_state_action_censored_v1"
   hmm_context_format: "observable_trajectory_json_v1"
   hidden_states: 4096
   collection_max_attempts: 5
   context_construction_stage: "dataset_build"
-  hmm_context_steps: 1
+  hmm_context_steps: 8
   max_hmm_context_tokens: 1024
   rollout_sample_format: "unmasked_state_action_attempt_v1"
   sampling_policy: "unmasked state/action draws; bounded whole-turn retries for public schema/grammar validity; retain all attempts"
@@ -47,4 +49,4 @@ invariants:
   dfa_source: "versioned SKILLS.md schemas/policies plus model-declared state fields"
   dfa_scope: "state body plus closer; action body plus closer"
   same_prompt_and_skills_across_conditions: true
-  evaluation_backend: "in-process Hugging Face"
+  evaluation_backend: "vllm"

@@ -13,7 +13,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from ctrlg_alfworld import SkillSet, run_episode
 from ctrlg_alfworld.backends import GenConfig, HFBackend, VLLMBackend
-from ctrlg_alfworld.experiment import condition_choices, get_condition
+from ctrlg_alfworld.experiment import (
+    DEFAULT_HMM_ALPHA, DEFAULT_HMM_CONTEXT_STEPS, condition_choices, get_condition,
+)
 from ctrlg_alfworld.telemetry import summarize_phase_telemetry
 from ctrlg_alfworld.prompts import PROMPT_FORMAT
 from ctrlg_alfworld.hmm_context import HMM_CONTEXT_FORMAT, HMM_SEQUENCE_FORMAT
@@ -66,11 +68,12 @@ def resolve_hmm_path(
 
 def validate_hmm_provenance(
     hmm_path: str | None, *, skillset: SkillSet, model: str,
-    hmm_context_steps=1, max_hmm_context_tokens=1024,
+    hmm_context_steps=DEFAULT_HMM_CONTEXT_STEPS, max_hmm_context_tokens=1024,
+    enable_thinking: bool = True, allow_hmm_thinking_mismatch: bool = False,
     allow_skills_mismatch: bool = False,
     allow_hmm_prompt_mismatch: bool = False,
 ) -> tuple[str | None, dict | None]:
-    """Validate joint-HMM provenance with explicit skills/prompt experiment overrides."""
+    """Validate joint-HMM provenance before loading a checkpoint."""
 
     if hmm_path is None:
         return None, None
@@ -110,6 +113,15 @@ def validate_hmm_provenance(
         and not (key == "skills_sha256" and allow_skills_mismatch)
         and not (key == "prompt_format" and allow_hmm_prompt_mismatch)
     ]
+    training_thinking = metadata.get("enable_thinking", True)
+    if type(training_thinking) is not bool:
+        mismatches.append("enable_thinking must be a boolean")
+    elif training_thinking != enable_thinking:
+        message = f"enable_thinking: checkpoint={training_thinking}, evaluation={enable_thinking}"
+        if allow_hmm_thinking_mismatch:
+            print(f"Warning: {message}", file=sys.stderr)
+        else:
+            mismatches.append(message + " (use --allow-hmm-thinking-mismatch for a transfer ablation)")
     if mismatches:
         raise ValueError("HMM provenance mismatch: " + "; ".join(mismatches))
     if metadata.get("prompt_format") != PROMPT_FORMAT:
@@ -125,6 +137,8 @@ def main():
     parser.add_argument("--base_url", default="http://localhost:8000/v1")
     parser.add_argument("--server_manifest")
     parser.add_argument("--hmm", default=None)
+    parser.add_argument("--allow-hmm-thinking-mismatch", action="store_true",
+                        help="Allow deliberate transfer between thinking modes")
     parser.add_argument("--condition", required=True, choices=condition_choices())
     parser.add_argument("--config", default=str(ROOT / "configs/config_tw.yaml"))
     parser.add_argument("--skills", default=str(ROOT / "templates/SKILLS.md"))
@@ -144,7 +158,7 @@ def main():
     parser.add_argument("--num_episodes", type=int, default=134)
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--expected_gamefiles", type=Path,
-                           help="Verify the reset order against one task/trial/game.tw-pddl per line")
+                           help="Verify the first N resets against a manifest with one path per line")
     selection.add_argument("--episode_subset", type=Path,
                            help="Evaluate selected resets only, using NUMBER<TAB>task/trial/game.tw-pddl")
     parser.add_argument("--max_steps", type=int, default=50)
@@ -162,11 +176,10 @@ def main():
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--rollout_temperature", type=float, default=0.7)
     parser.add_argument("--max_hmm_prefix_tokens", type=int, default=None)
-    parser.add_argument("--state_hmm_alpha", type=float, default=1.0,
-                        help="Scale the HMM log correction during state generation (default 1.0)")
-    parser.add_argument("--action_hmm_alpha", type=float, default=1.0,
-                        help="Scale the HMM log correction during action generation (default 1.0)")
-    parser.add_argument("--hmm_context_steps", type=int, default=1)
+    for phase in ("state", "action"):
+        parser.add_argument(f"--{phase}_hmm_alpha", type=float,
+                            help=f"Scale {phase} guidance (default {DEFAULT_HMM_ALPHA})")
+    parser.add_argument("--hmm_context_steps", type=int, default=DEFAULT_HMM_CONTEXT_STEPS)
     parser.add_argument("--max_hmm_context_tokens", type=int, default=1024)
     parser.add_argument("--sample_actions", action="store_true")
     parser.add_argument("--sample_head", action="store_true")
@@ -181,12 +194,18 @@ def main():
     args = parser.parse_args()
 
     condition = get_condition(args.condition)
+    if args.num_episodes < 0:
+        parser.error("--num_episodes must be nonnegative")
+    if args.max_hmm_prefix_tokens is not None and args.max_hmm_prefix_tokens < 0:
+        parser.error("--max_hmm_prefix_tokens must be nonnegative")
+    action_guided = condition.use_hmm and args.max_hmm_prefix_tokens != 0
     for phase in ("state", "action"):
         alpha = getattr(args, f"{phase}_hmm_alpha")
+        if alpha is None:
+            continue
         if not 0 < alpha <= 1:
             parser.error(f"--{phase}_hmm_alpha must be in (0, 1]")
-        enabled = condition.use_hmm and (phase == "state" or args.max_hmm_prefix_tokens != 0)
-        if alpha != 1.0 and not enabled:
+        if not condition.use_hmm or (phase == "action" and not action_guided):
             parser.error(f"--{phase}_hmm_alpha requires {phase} HMM guidance")
     expected_games = None
     episode_numbers = range(1, args.num_episodes + 1)
@@ -197,8 +216,8 @@ def main():
             parser.error(str(exc))
     elif args.expected_gamefiles:
         expected_games = args.expected_gamefiles.read_text(encoding="utf-8").splitlines()
-        if len(expected_games) != args.num_episodes or any(len(Path(g).parts) != 3 for g in expected_games):
-            parser.error("--expected_gamefiles requires one task/trial/game.tw-pddl per episode")
+        if len(expected_games) < args.num_episodes or any(len(Path(g).parts) != 3 for g in expected_games):
+            parser.error("--expected_gamefiles requires at least one task/trial/game.tw-pddl per episode")
     skillset = SkillSet.from_file(args.skills)
     try:
         hmm_path = resolve_hmm_path(
@@ -211,6 +230,8 @@ def main():
                 hmm_context_steps=args.hmm_context_steps, max_hmm_context_tokens=args.max_hmm_context_tokens,
                 allow_skills_mismatch=args.allow_skills_mismatch,
                 allow_hmm_prompt_mismatch=args.allow_hmm_prompt_mismatch,
+                enable_thinking=args.thinking == "on",
+                allow_hmm_thinking_mismatch=args.allow_hmm_thinking_mismatch,
             )
         )
     except ValueError as exc:
@@ -247,8 +268,8 @@ def main():
         temperature=args.temperature,
         rollout_temperature=args.rollout_temperature,
         seed=args.seed,
-        state_hmm_alpha=args.state_hmm_alpha,
-        action_hmm_alpha=args.action_hmm_alpha,
+        state_hmm_alpha=args.state_hmm_alpha or DEFAULT_HMM_ALPHA,
+        action_hmm_alpha=args.action_hmm_alpha or DEFAULT_HMM_ALPHA,
         max_hmm_prefix_tokens=args.max_hmm_prefix_tokens,
         hmm_context_steps=args.hmm_context_steps, max_hmm_context_tokens=args.max_hmm_context_tokens,
     )
@@ -411,9 +432,9 @@ def main():
         "state_hmm_skip_reasons": dict(state_hmm_skips),
         "action_hmm_skip_reasons": dict(action_hmm_skips),
         "hmm_context_truncated_steps": context_truncated_steps,
-        "hmm_scope": "state_and_action" if condition.use_hmm else "none",
+        "hmm_scope": "state_and_action" if action_guided else "state_only" if condition.use_hmm else "none",
         "state_hmm_alpha": generation_config.state_hmm_alpha if condition.use_hmm else None,
-        "action_hmm_alpha": generation_config.action_hmm_alpha if condition.use_hmm else None,
+        "action_hmm_alpha": generation_config.action_hmm_alpha if action_guided else None,
         "hmm_training_metadata": hmm_training_metadata,
         "hmm_training_metadata_sha256": (
             file_sha256(hmm_training_metadata) if hmm_training_metadata else None
@@ -421,6 +442,7 @@ def main():
         "hmm_provenance": hmm_provenance,
         "allow_skills_mismatch": args.allow_skills_mismatch,
         "allow_hmm_prompt_mismatch": args.allow_hmm_prompt_mismatch,
+        "allow_hmm_thinking_mismatch": args.allow_hmm_thinking_mismatch,
         "split": args.split,
         "seed": args.seed,
         "max_steps": args.max_steps,

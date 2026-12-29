@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 import json
 
+from .experiment import DEFAULT_HMM_CONTEXT_STEPS
+
 HMM_SEQUENCE_FORMAT = "context_state_action_censored_v1"
 HMM_CONTEXT_FORMAT = "observable_trajectory_json_v1"
 PADDING_TOKEN_ID = -2  # Different from the HMM's -1 missing-token evidence.
@@ -17,7 +19,7 @@ class HMMContext:
 
 
 def build_hmm_context(tokenizer, task_description, initial_observation,
-                      current_observation, history, *, k=1, max_tokens=1024):
+                      current_observation, history, *, k=DEFAULT_HMM_CONTEXT_STEPS, max_tokens=1024):
     if k < 0 or max_tokens < 1:
         raise ValueError("HMM context k must be nonnegative and token budget positive")
     recent = list(history[-k:]) if k else []

@@ -9,6 +9,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from ctrlg_alfworld.experiment import DEFAULT_HMM_CONTEXT_STEPS
 from ctrlg_alfworld.hmm_context import PADDING_TOKEN_ID, HMM_SEQUENCE_FORMAT, HMM_CONTEXT_FORMAT
 from ctrlg_alfworld.distillation import (
     extract_lvd_embeddings,
@@ -79,7 +80,7 @@ def main():
     parser.add_argument("--dev_fraction", type=float, default=0.1)
     parser.add_argument("--lvd_samples", type=int, default=10000)
     parser.add_argument("--lvd_embedding_budget_gib", type=float, default=32.0)
-    parser.add_argument("--hmm_context_steps", type=int, default=1)
+    parser.add_argument("--hmm_context_steps", type=int, default=DEFAULT_HMM_CONTEXT_STEPS)
     parser.add_argument("--max_hmm_context_tokens", type=int, default=1024)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--save_embeddings", action="store_true")

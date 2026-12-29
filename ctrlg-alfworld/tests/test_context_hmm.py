@@ -361,7 +361,7 @@ def test_dataset_cli_writes_all_attempts_and_explicit_lengths(tmp_path, monkeypa
     assert metadata["selection_policy"] == "all_observed_attempts"
     assert metadata["train_records"] == metadata["dev_records"] == 6
     assert metadata["completed_records"] == metadata["truncated_records"] == 6
-    assert metadata["hmm_context_steps"] == 1 and metadata["max_hmm_context_tokens"] == 1024
+    assert metadata["hmm_context_steps"] == 8 and metadata["max_hmm_context_tokens"] == 1024
     assert metadata["context_construction_stage"] == "dataset_build"
     assert metadata["hmm_context_usage"]["steps"] == 6
     assert metadata["history_source_sha256"]
@@ -370,13 +370,13 @@ def test_dataset_cli_writes_all_attempts_and_explicit_lengths(tmp_path, monkeypa
     assert len(spans) == len(dev) == 6
     partial = next(i for i,s in enumerate(spans) if not s["completed"])
     assert (dev[partial,spans[partial]["length"]:] == -2).all()
-    second = tmp_path/"k2"
+    second = tmp_path/"k1"
     monkeypatch.setattr(sys,"argv",[str(source),"--samples",str(samples),"--tokenizer","character",
-        "--output_dir",str(second),"--dev_fraction",".5","--hmm_context_steps","2",
+        "--output_dir",str(second),"--dev_fraction",".5","--hmm_context_steps","1",
         "--max_hmm_context_tokens","768"])
     builder.main()
     second_meta = json.loads((second/"alfworld_actions.metadata.json").read_text())
-    assert second_meta["hmm_context_steps"] == 2 and second_meta["max_hmm_context_tokens"] == 768
+    assert second_meta["hmm_context_steps"] == 1 and second_meta["max_hmm_context_tokens"] == 768
     assert second_meta["source_sha256"] == metadata["source_sha256"]
     second_dev = torch.load(second/"alfworld_actions.dev",weights_only=True)
     second_spans = json.loads((second/"alfworld_actions.dev.spans.json").read_text())

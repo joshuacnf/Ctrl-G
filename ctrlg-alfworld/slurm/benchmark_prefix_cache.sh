@@ -9,6 +9,9 @@
 #SBATCH --gres=gpu:h100-47:1
 #SBATCH -o logs/%x_%j.out
 #SBATCH -e logs/%x_%j.err
+#SBATCH --mail-type=BEGIN,END,FAIL
+#SBATCH --mail-user=e1121685@u.nus.edu
+
 set -euo pipefail
 WORKDIR=${SLURM_SUBMIT_DIR:-$PWD}
 cd "$WORKDIR"

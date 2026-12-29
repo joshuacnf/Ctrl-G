@@ -9,7 +9,7 @@
 #SBATCH --gres=gpu:h100-47:1
 #SBATCH -o logs/%x_%j.out
 #SBATCH -e logs/%x_%j.err
-#SBATCH --mail-type=END,FAIL
+#SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --mail-user=e1121685@u.nus.edu
 
 set -euo pipefail
@@ -25,7 +25,7 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   echo "Usage: bash $0 [MODEL_SIZE [HMM_CONTEXT_STEPS]]"
   echo "Example: bash $0 4B 8"
   echo "Run from the repository root; always submits a separate Slurm job."
-  echo "Defaults: MODEL_SIZE=9B, HMM_CONTEXT_STEPS=1, MAX_HMM_CONTEXT_TOKENS=1024"
+  echo "Defaults: MODEL_SIZE=9B, HMM_CONTEXT_STEPS=8, MAX_HMM_CONTEXT_TOKENS=1024"
   exit 0
 fi
 if (( $# > 2 )); then
@@ -42,7 +42,7 @@ fi
 MODEL=${MODEL:-Qwen/Qwen3.5-${MODEL_SIZE}}
 MODEL_TAG=${MODEL##*-}
 MODEL_TAG=$(printf '%s' "$MODEL_TAG" | tr '[:upper:]' '[:lower:]')
-HMM_CONTEXT_STEPS=${2:-${HMM_CONTEXT_STEPS:-1}}
+HMM_CONTEXT_STEPS=${2:-${HMM_CONTEXT_STEPS:-8}}
 MAX_HMM_CONTEXT_TOKENS=${MAX_HMM_CONTEXT_TOKENS:-1024}
 if [[ ! "$HMM_CONTEXT_STEPS" =~ ^(0|[1-9][0-9]*)$ ]]; then
   echo "HMM_CONTEXT_STEPS must be a nonnegative integer" >&2

@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import warnings
 
 ACTION_OPEN, ACTION_CLOSE = "<action>", "</action>"
 THINK_OPEN, THINK_CLOSE = "<think>", "</think>"
@@ -20,6 +21,21 @@ class Step:
     observation: str
     state: str = ""
 
+
+def initial_user_prompt(skill_content, task_description, initial_observation, *, enable_thinking=True):
+    """Create the initial message shared by collection and all evaluation arms."""
+    skill = SKILL_TEMPLATE.format(skill_content=skill_content)
+    instruction = (
+        "Use only the task and observed trajectory. At each decision emit "
+        "a <state>...</state> block followed by an <action>...</action> block. "
+        + ("Use native thinking before the state. " if enable_thinking else
+           "Do not emit a <think> block or reasoning prose. ")
+        + "Only executed actions and environment feedback are retained.\n"
+        + f"Task: {task_description}\nInitial observation:\n{initial_observation}"
+    )
+    return skill + "\n" + instruction
+
+
 def build_user_prompt(
     skill_content: str,
     task_description: str,
@@ -30,31 +46,11 @@ def build_user_prompt(
     use_state: bool,
     enable_thinking: bool = True,
 ):
-    """Build one prompt for the matched state-agent experiment.
-
-    TextWorld's admissible commands are never accepted by this function. Both
-    experimental conditions therefore receive byte-identical skill and prompt
-    content for an identical trajectory.
-
-    Native thinking is controlled by the generation suffix. The raw skill
-    document and its provenance hash remain unchanged in both thinking modes.
-
-    ``initial_observation`` is kept separate from ``obs_history`` because each
-    :class:`Step` stores the observation produced *after* its action. Including
-    it explicitly preserves the complete trajectory on subsequent turns.
-    """
-    parts = []
-    skill = SKILL_TEMPLATE.format(skill_content=skill_content)
-    parts.append(skill)
-
-    parts.append(
-        "Use only the task and observed trajectory. At each decision emit "
-        "a <state>...</state> block followed by an <action>...</action> block. "
-        + ("Use native thinking before the state. " if enable_thinking else
-           "Do not emit a <think> block or reasoning prose. ")
-        + "Only executed actions and environment feedback are retained.\n"
-        + f"Task: {task_description}\nInitial observation:\n{initial_observation}"
-    )
+    """Compatibility wrapper for callers using flattened history."""
+    warnings.warn("build_user_prompt is deprecated. Use EpisodeHistory for multi-turn prompts.",
+                  DeprecationWarning, stacklevel=2)
+    parts = [initial_user_prompt(skill_content, task_description, initial_observation,
+                                 enable_thinking=enable_thinking)]
     for h in obs_history:
         parts.append(f"{ACTION_OPEN}{h.action}{ACTION_CLOSE}\nObservation:\n{h.observation}")
 
@@ -76,9 +72,8 @@ class EpisodeHistory:
         self.enable_thinking = enable_thinking
         self.messages = [
             {"role": "system", "content": SYSTEM_INSTRUCTION},
-            {"role": "user", "content": build_user_prompt(
+            {"role": "user", "content": initial_user_prompt(
                 skill_content, task_description, initial_observation,
-                initial_observation, [], use_state=True,
                 enable_thinking=enable_thinking)},
         ]
         self.text = self._render(self.messages, generation=False)
@@ -113,6 +108,8 @@ class EpisodeHistory:
 def render_prompt(
     tokenizer, system_prompt: str, user_prompt: str, *, enable_thinking: bool = True
 ) -> str:
+    warnings.warn("render_prompt is deprecated. Use EpisodeHistory.prompt().",
+                  DeprecationWarning, stacklevel=2)
     messages = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_prompt}
